@@ -1,23 +1,26 @@
+import os
 import sqlite3
-import subprocess
 
 import yaml
-from flask import Flask, jsonify, request
+from flask import Flask, abort, jsonify, request
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = "cantine-2024-Xq9vL2mR7tB4wK8z"
+# Secrets lus dans l'environnement (TP 1) : jamais dans le code
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or os.urandom(32)
 
-PAYMENT_API_KEY = "pay_7f3c9a1e4b2d8f6a0c5e9b1d3f7a2c4e"
-
-DB = "cantine.db"
+PAYMENT_API_KEY = os.environ.get("PAYMENT_API_KEY")
+DB = os.environ.get("DB_PATH", "/tmp/cantine.db")
+JOURS = {"lundi", "mardi", "mercredi", "jeudi", "vendredi"}
 
 
 def init_db():
-    conn = sqlite3.connect(DB)
-    conn.execute("CREATE TABLE IF NOT EXISTS menus (day TEXT, name TEXT, price REAL)")
-    conn.execute("INSERT INTO menus VALUES ('lundi', 'Lasagnes', 4.5)")
-    conn.commit()
-    conn.close()
+    with sqlite3.connect(DB) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS menus (day TEXT, name TEXT, price REAL)")
+        if conn.execute("SELECT COUNT(*) FROM menus").fetchone()[0] == 0:
+            conn.execute("INSERT INTO menus VALUES ('lundi', 'Lasagnes', 4.5)")
+
+
+init_db()
 
 
 @app.route("/health")
@@ -28,24 +31,27 @@ def health():
 @app.route("/menus")
 def menus():
     day = request.args.get("day", "lundi")
-    conn = sqlite3.connect(DB)
-    rows = conn.execute(f"SELECT name, price FROM menus WHERE day = '{day}'").fetchall()
+    if day not in JOURS:
+        abort(400)
+    # Requête paramétrée (TP 2) : la valeur n'est jamais interprétée comme du SQL
+    with sqlite3.connect(DB) as conn:
+        rows = conn.execute(
+            "SELECT name, price FROM menus WHERE day = ?", (day,)
+        ).fetchall()
     return jsonify(rows)
 
 
-@app.route("/ping")
-def ping():
-    host = request.args.get("host", "localhost")
-    result = subprocess.run(f"ping -c 1 {host}", shell=True, capture_output=True, text=True)
-    return result.stdout
+# Route /ping supprimée (TP 2) : aucune utilité métier, et une injection de commande
 
 
 @app.route("/import", methods=["POST"])
 def import_menus():
-    data = yaml.load(request.data, Loader=yaml.Loader)
+    data = yaml.safe_load(request.data)
+    if not isinstance(data, list):
+        abort(400)
     return {"imported": len(data)}
 
 
 if __name__ == "__main__":
-    init_db()
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    # Plus de debug. 0.0.0.0 reste nécessaire tant que le conteneur lance ce fichier (TP 5 : gunicorn)
+    app.run(host="0.0.0.0", port=5000)  # nosemgrep: python.flask.security.audit.app-run-param-config.avoid_app_run_with_bad_host
